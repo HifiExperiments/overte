@@ -463,6 +463,7 @@ void NodeList::sendDomainServerCheckIn() {
 
             packetStream << previousConnectionUptime;
 
+            packetStream << getPublicKey();
         }
 
         packetStream << quint64(duration_cast<microseconds>(system_clock::now().time_since_epoch()).count());
@@ -865,7 +866,7 @@ void NodeList::parseNodeFromPacketStream(QDataStream& packetStream) {
                  >> info.permissions
                  >> info.isReplicated
                  >> info.sessionLocalID
-                 >> info.connectionSecretUUID;
+                 >> info.publicKey;
     info.publicSocket.setType(publicSocketType);
     info.localSocket.setType(localSocketType);
 

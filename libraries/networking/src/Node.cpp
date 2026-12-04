@@ -22,6 +22,7 @@
 
 #include "NetworkLogging.h"
 #include "NodePermissions.h"
+#include "PacketSignature.h"
 #include "SharedUtil.h"
 
 const QString UNKNOWN_NodeType_t_NAME = "Unknown";
@@ -203,6 +204,7 @@ QDataStream& operator<<(QDataStream& out, const Node& node) {
     out << node._permissions;
     out << node._isReplicated;
     out << node._localID;
+    out << node._publicKey;
     return out;
 }
 
@@ -219,6 +221,7 @@ QDataStream& operator>>(QDataStream& in, Node& node) {
     in >> node._permissions;
     in >> node._isReplicated;
     in >> node._localID;
+    in >> node._publicKey;
     return in;
 }
 
@@ -234,17 +237,13 @@ QDebug operator<<(QDebug debug, const Node& node) {
     return debug.nospace();
 }
 
-void Node::setConnectionSecret(const QUuid& connectionSecret) {
-    if (_connectionSecret == connectionSecret) {
+void Node::setPublicKey(const QByteArray& publicKey) {
+    if (!publicKey.isEmpty() && publicKey.size() != PacketSignature::PUBLIC_KEY_SIZE) {
+        qCWarning(networking) << "Node::setPublicKey called with a public key of unexpected size" << publicKey.size();
         return;
     }
 
-    if (!_authenticateHash) {
-        _authenticateHash.reset(new HMACAuth());
-    }
-
-    _connectionSecret = connectionSecret;
-    _authenticateHash->setKey(_connectionSecret);
+    _publicKey = publicKey;
 }
 
 void Node::updateStats(Stats stats) {

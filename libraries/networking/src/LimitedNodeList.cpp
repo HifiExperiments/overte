@@ -37,7 +37,6 @@
 #include "SockAddr.h"
 #include "NetworkLogging.h"
 #include "udt/Packet.h"
-#include "HMACAuth.h"
 
 #if defined(Q_OS_WIN)
 #include <winsock.h>
@@ -127,6 +126,10 @@ LimitedNodeList::LimitedNodeList(int socketListenPort, int dtlsListenPort) :
     } else {
         // we know the stun server socket, add it to unfiltered now
         addSTUNHandlerToUnfiltered();
+    }
+
+    if (!_packetSigner.generate()) {
+        qCCritical(networking) << "NodeList failed to generate a packet signing keypair - packet authentication is unavailable";
     }
 }
 
@@ -355,29 +358,31 @@ bool LimitedNodeList::packetSourceAndHashMatchAndTrackBandwidth(const udt::Packe
         }
 
         if (sourceNode) {
+            if (!isDomainServer()) {
+                bool exactAddressMatch = packet.getSenderSockAddr() == sourceNode->getPublicSocket()
+                    || packet.getSenderSockAddr() == sourceNode->getLocalSocket();
+                bool bothPrivateAddresses = sourceNode->getPublicSocket().hasPrivateAddress()
+                    && packet.getSenderSockAddr().hasPrivateAddress();
+
+                if (!exactAddressMatch && !bothPrivateAddresses) {
+                    HIFI_FCDEBUG(networking(), "Packet of type" << headerType
+                        << "received from unmatched IP for UUID" << sourceID);
+                    return false;
+                }
+            }
+
             bool verifiedPacket = !PacketTypeEnum::getNonVerifiedPackets().contains(headerType);
             bool verificationEnabled = !(isDomainServer() && PacketTypeEnum::getDomainIgnoredVerificationPackets().contains(headerType))
                 && _useAuthentication;
 
             if (verifiedPacket && verificationEnabled) {
+                if (!sourceNode->hasPublicKey() || !NLPacket::verifyPacketSignature(packet, sourceNode->getPublicKey())) {
+                    static QMultiMap<QUuid, PacketType> signatureDebugSuppressMap;
 
-                QByteArray packetHeaderHash = NLPacket::verificationHashInHeader(packet);
-                QByteArray expectedHash;
-                auto sourceNodeHMACAuth = sourceNode->getAuthenticateHash();
-                if (sourceNode->getAuthenticateHash()) {
-                    expectedHash = NLPacket::hashForPacketAndHMAC(packet, *sourceNodeHMACAuth);
-                }
+                    if (!signatureDebugSuppressMap.contains(sourceID, headerType)) {
+                        qCDebug(networking) << "Packet signature mismatch on" << headerType << "- Sender" << sourceID;
 
-                // check if the HMAC-md5 hash in the header matches the hash we would expect
-                if (!sourceNodeHMACAuth || packetHeaderHash != expectedHash) {
-                    static QMultiMap<QUuid, PacketType> hashDebugSuppressMap;
-
-                    if (!hashDebugSuppressMap.contains(sourceID, headerType)) {
-                        qCDebug(networking) << "Packet hash mismatch on" << headerType << "- Sender" << sourceID;
-                        qCDebug(networking) << "Packet len:" << packet.getDataSize() << "Expected hash:" <<
-                            expectedHash.toHex() << "Actual:" << packetHeaderHash.toHex();
-
-                        hashDebugSuppressMap.insert(sourceID, headerType);
+                        signatureDebugSuppressMap.insert(sourceID, headerType);
                     }
 
                     return false;
@@ -399,15 +404,15 @@ bool LimitedNodeList::packetSourceAndHashMatchAndTrackBandwidth(const udt::Packe
     return false;
 }
 
-void LimitedNodeList::fillPacketHeader(const NLPacket& packet, HMACAuth* hmacAuth) {
+void LimitedNodeList::fillPacketHeader(const NLPacket& packet) {
     if (!PacketTypeEnum::getNonSourcedPackets().contains(packet.getType())) {
         packet.writeSourceID(getSessionLocalID());
     }
 
-    if (_useAuthentication && hmacAuth
+    if (_useAuthentication
         && !PacketTypeEnum::getNonSourcedPackets().contains(packet.getType())
         && !PacketTypeEnum::getNonVerifiedPackets().contains(packet.getType())) {
-        packet.writeVerificationHash(*hmacAuth);
+        packet.writeSignature(_packetSigner);
     }
 }
 
@@ -420,11 +425,10 @@ qint64 LimitedNodeList::sendUnreliablePacket(const NLPacket& packet, const Node&
         return 0;
     }
 
-    return sendUnreliablePacket(packet, *destinationNode.getActiveSocket(), destinationNode.getAuthenticateHash());
+    return sendUnreliablePacket(packet, *destinationNode.getActiveSocket());
 }
 
-qint64 LimitedNodeList::sendUnreliablePacket(const NLPacket& packet, const SockAddr& sockAddr,
-        HMACAuth* hmacAuth) {
+qint64 LimitedNodeList::sendUnreliablePacket(const NLPacket& packet, const SockAddr& sockAddr) {
     Q_ASSERT(!packet.isPartOfMessage());
     Q_ASSERT_X(!packet.isReliable(), "LimitedNodeList::sendUnreliablePacket",
                "Trying to send a reliable packet unreliably.");
@@ -439,7 +443,7 @@ qint64 LimitedNodeList::sendUnreliablePacket(const NLPacket& packet, const SockA
         }
     }
 
-    fillPacketHeader(packet, hmacAuth);
+    fillPacketHeader(packet);
 
     return _nodeSocket.writePacket(packet, sockAddr);
 }
@@ -449,25 +453,24 @@ qint64 LimitedNodeList::sendPacket(std::unique_ptr<NLPacket> packet, const Node&
     auto activeSocket = destinationNode.getActiveSocket();
 
     if (activeSocket) {
-        return sendPacket(std::move(packet), *activeSocket, destinationNode.getAuthenticateHash());
+        return sendPacket(std::move(packet), *activeSocket);
     } else {
         qCDebug(networking) << "LimitedNodeList::sendPacket called without active socket for node" << destinationNode << "- not sending";
         return ERROR_SENDING_PACKET_BYTES;
     }
 }
 
-qint64 LimitedNodeList::sendPacket(std::unique_ptr<NLPacket> packet, const SockAddr& sockAddr,
-                                   HMACAuth* hmacAuth) {
+qint64 LimitedNodeList::sendPacket(std::unique_ptr<NLPacket> packet, const SockAddr& sockAddr) {
     Q_ASSERT(!packet->isPartOfMessage());
     if (packet->isReliable()) {
-        fillPacketHeader(*packet, hmacAuth);
+        fillPacketHeader(*packet);
 
         auto size = packet->getDataSize();
         _nodeSocket.writePacket(std::move(packet), sockAddr);
 
         return size;
     } else {
-        auto size = sendUnreliablePacket(*packet, sockAddr, hmacAuth);
+        auto size = sendUnreliablePacket(*packet, sockAddr);
         if (size < 0) {
             auto now = usecTimestampNow();
             if (now - _sendErrorStatsTime > ERROR_STATS_PERIOD_US) {
@@ -490,14 +493,12 @@ qint64 LimitedNodeList::sendUnreliableUnorderedPacketList(NLPacketList& packetLi
 
     if (activeSocket) {
         qint64 bytesSent = 0;
-        auto connectionHash = destinationNode.getAuthenticateHash();
 
         // close the last packet in the list
         packetList.closeCurrentPacket();
 
         while (!packetList._packets.empty()) {
-            bytesSent += sendPacket(packetList.takeFront<NLPacket>(), *activeSocket,
-                connectionHash);
+            bytesSent += sendPacket(packetList.takeFront<NLPacket>(), *activeSocket);
         }
         return bytesSent;
     } else {
@@ -507,15 +508,14 @@ qint64 LimitedNodeList::sendUnreliableUnorderedPacketList(NLPacketList& packetLi
     }
 }
 
-qint64 LimitedNodeList::sendUnreliableUnorderedPacketList(NLPacketList& packetList, const SockAddr& sockAddr,
-                                                          HMACAuth* hmacAuth) {
+qint64 LimitedNodeList::sendUnreliableUnorderedPacketList(NLPacketList& packetList, const SockAddr& sockAddr) {
     qint64 bytesSent = 0;
 
     // close the last packet in the list
     packetList.closeCurrentPacket();
 
     while (!packetList._packets.empty()) {
-        bytesSent += sendPacket(packetList.takeFront<NLPacket>(), sockAddr, hmacAuth);
+        bytesSent += sendPacket(packetList.takeFront<NLPacket>(), sockAddr);
     }
 
     return bytesSent;
@@ -541,7 +541,7 @@ qint64 LimitedNodeList::sendPacketList(std::unique_ptr<NLPacketList> packetList,
 
         for (std::unique_ptr<udt::Packet>& packet : packetList->_packets) {
             NLPacket* nlPacket = static_cast<NLPacket*>(packet.get());
-            fillPacketHeader(*nlPacket, destinationNode.getAuthenticateHash());
+            fillPacketHeader(*nlPacket);
         }
 
         return _nodeSocket.writePacketList(std::move(packetList), *activeSocket);
@@ -564,7 +564,7 @@ qint64 LimitedNodeList::sendPacket(std::unique_ptr<NLPacket> packet, const Node&
     auto& destinationSockAddr = (overridenSockAddr.isNull()) ? *destinationNode.getActiveSocket()
                                                              : overridenSockAddr;
 
-    return sendPacket(std::move(packet), destinationSockAddr, destinationNode.getAuthenticateHash());
+    return sendPacket(std::move(packet), destinationSockAddr);
 }
 
 int LimitedNodeList::updateNodeWithDataFromPacket(QSharedPointer<ReceivedMessage> message, SharedNodePointer sendingNode) {
@@ -687,13 +687,13 @@ void LimitedNodeList::handleNodeKill(const SharedNodePointer& node, ConnectionID
 SharedNodePointer LimitedNodeList::addOrUpdateNode(const QUuid& uuid, NodeType_t nodeType,
                                                    const SockAddr& publicSocket, const SockAddr& localSocket,
                                                    Node::LocalID localID, bool isReplicated, bool isUpstream,
-                                                   const QUuid& connectionSecret, const NodePermissions& permissions) {
+                                                   const QByteArray& publicKey, const NodePermissions& permissions) {
     auto matchingNode = nodeWithUUID(uuid);
     if (matchingNode) {
         matchingNode->setPublicSocket(publicSocket);
         matchingNode->setLocalSocket(localSocket);
         matchingNode->setPermissions(permissions);
-        matchingNode->setConnectionSecret(connectionSecret);
+        matchingNode->setPublicKey(publicKey);
         matchingNode->setIsReplicated(isReplicated);
         matchingNode->setIsUpstream(isUpstream || NodeType::isUpstream(nodeType));
         matchingNode->setLocalID(localID);
@@ -732,7 +732,7 @@ SharedNodePointer LimitedNodeList::addOrUpdateNode(const QUuid& uuid, NodeType_t
     Node* newNode = new Node(uuid, nodeType, publicSocket, localSocket);
     newNode->setIsReplicated(isReplicated);
     newNode->setIsUpstream(isUpstream || NodeType::isUpstream(nodeType));
-    newNode->setConnectionSecret(connectionSecret);
+    newNode->setPublicKey(publicKey);
     newNode->setPermissions(permissions);
     newNode->setLocalID(localID);
 
@@ -788,7 +788,7 @@ void LimitedNodeList::addNewNode(NewNodeInfo info) {
 
     SharedNodePointer node = addOrUpdateNode(info.uuid, info.type, info.publicSocket, info.localSocket,
                                              info.sessionLocalID, info.isReplicated, false,
-                                             info.connectionSecretUUID, info.permissions);
+                                             info.publicKey, info.permissions);
 
     ++_nodesAddedInCurrentTimeSlice;
 }

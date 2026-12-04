@@ -223,7 +223,7 @@ public:
 
 using PacketType = PacketTypeEnum::Value;
 
-const int NUM_BYTES_MD5_HASH = 16;
+const int NUM_BYTES_SIGNATURE = 64;
 
 // NOTE: There is a max limit of 255, hopefully we have a better way to manage this by then.
 typedef uint8_t PacketVersion;
@@ -452,7 +452,8 @@ enum class DomainConnectRequestVersion : PacketVersion {
     HasReason,
     HasSystemInfo,
     HasCompressedSystemInfo,
-    SocketTypes
+    SocketTypes,
+    PublicKey
 };
 
 enum class DomainListRequestVersion : PacketVersion {
@@ -480,7 +481,8 @@ enum class DomainListVersion : PacketVersion {
     AuthenticationOptional,
     HasTimestamp,
     HasConnectReason,
-    SocketTypes
+    SocketTypes,
+    PublicKeys
 };
 
 enum class AudioVersion : PacketVersion {

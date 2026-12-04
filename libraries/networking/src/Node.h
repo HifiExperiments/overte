@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <vector>
 
+#include <QtCore/QByteArray>
 #include <QtCore/QDebug>
 #include <QtCore/QMutex>
 #include <QtCore/QSharedPointer>
@@ -35,7 +36,6 @@
 #include "SimpleMovingAverage.h"
 #include "MovingPercentile.h"
 #include "NodePermissions.h"
-#include "HMACAuth.h"
 #include "udt/ConnectionStats.h"
 #include "NumericalConstants.h"
 
@@ -60,9 +60,9 @@ public:
     bool isUpstream() const { return _isUpstream; }
     void setIsUpstream(bool isUpstream) { _isUpstream = isUpstream; }
 
-    const QUuid& getConnectionSecret() const { return _connectionSecret; }
-    void setConnectionSecret(const QUuid& connectionSecret);
-    HMACAuth* getAuthenticateHash() const { return _authenticateHash.get(); }
+    const QByteArray& getPublicKey() const { return _publicKey; }
+    bool hasPublicKey() const { return !_publicKey.isEmpty(); }
+    void setPublicKey(const QByteArray& publicKey);
 
     NodeData* getLinkedData() const { return _linkedData.get(); }
     void setLinkedData(std::unique_ptr<NodeData> linkedData) { _linkedData = std::move(linkedData); }
@@ -112,8 +112,7 @@ private:
 
     NodeType_t _type;
 
-    QUuid _connectionSecret;
-    std::unique_ptr<HMACAuth> _authenticateHash { nullptr };
+    QByteArray _publicKey;
     std::unique_ptr<NodeData> _linkedData;
     bool _isReplicated { false };
     int _pingMs;

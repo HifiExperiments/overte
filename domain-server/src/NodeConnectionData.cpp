@@ -45,6 +45,8 @@ NodeConnectionData NodeConnectionData::fromDataStream(QDataStream& dataStream, c
         dataStream >> newHeader.connectReason;
 
         dataStream >> newHeader.previousConnectionUpTime;
+
+        dataStream >> newHeader.publicKey;
     }
 
     dataStream >> newHeader.lastPingTimestamp;

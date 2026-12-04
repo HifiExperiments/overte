@@ -12,12 +12,12 @@
 
 #include "NLPacket.h"
 
-#include "HMACAuth.h"
+#include "PacketSignature.h"
 
 int NLPacket::localHeaderSize(PacketType type) {
     bool nonSourced = PacketTypeEnum::getNonSourcedPackets().contains(type);
     bool nonVerified = PacketTypeEnum::getNonVerifiedPackets().contains(type);
-    qint64 optionalSize = (nonSourced ? 0 : NUM_BYTES_LOCALID) + ((nonSourced || nonVerified) ? 0 : NUM_BYTES_MD5_HASH);
+    qint64 optionalSize = (nonSourced ? 0 : NUM_BYTES_LOCALID) + ((nonSourced || nonVerified) ? 0 : NUM_BYTES_SIGNATURE);
     return sizeof(PacketType) + sizeof(PacketVersion) + optionalSize;
 }
 int NLPacket::totalHeaderSize(PacketType type, bool isPartOfMessage) {
@@ -147,22 +147,29 @@ NLPacket::LocalID NLPacket::sourceIDInHeader(const udt::Packet& packet) {
     return *reinterpret_cast<const LocalID*>(packet.getData() + offset);
 }
 
-QByteArray NLPacket::verificationHashInHeader(const udt::Packet& packet) {
+QByteArray NLPacket::signatureInHeader(const udt::Packet& packet) {
     int offset = Packet::totalHeaderSize(packet.isPartOfMessage()) + sizeof(PacketType) +
         sizeof(PacketVersion) + NUM_BYTES_LOCALID;
-    return QByteArray(packet.getData() + offset, NUM_BYTES_MD5_HASH);
+    return QByteArray(packet.getData() + offset, NUM_BYTES_SIGNATURE);
 }
 
-QByteArray NLPacket::hashForPacketAndHMAC(const udt::Packet& packet, HMACAuth& hash) {
-    int offset = Packet::totalHeaderSize(packet.isPartOfMessage()) + sizeof(PacketType) + sizeof(PacketVersion)
-        + NUM_BYTES_LOCALID + NUM_BYTES_MD5_HASH;
-    
-    // add the packet payload and the connection UUID
-    HMACAuth::HMACHash hashResult;
-    if (!hash.calculateHash(hashResult, packet.getData() + offset, packet.getDataSize() - offset)) {
-        return QByteArray();
-    }
-    return QByteArray((const char*) hashResult.data(), (int) hashResult.size());
+static QByteArray signedDataForPacket(const udt::Packet& packet) {
+    int headerOffset = udt::Packet::totalHeaderSize(packet.isPartOfMessage());
+    int payloadOffset = headerOffset + NLPacket::localHeaderSize(NLPacket::typeInHeader(packet));
+
+    QByteArray signedData;
+    signedData.append(packet.getData() + headerOffset,
+                      sizeof(PacketType) + sizeof(PacketVersion) + NLPacket::NUM_BYTES_LOCALID);
+    signedData.append(packet.getData() + payloadOffset, packet.getDataSize() - payloadOffset);
+    return signedData;
+}
+
+QByteArray NLPacket::signatureForPacket(const udt::Packet& packet, const PacketSignature& signer) {
+    return signer.sign(signedDataForPacket(packet));
+}
+
+bool NLPacket::verifyPacketSignature(const udt::Packet& packet, const QByteArray& publicKey) {
+    return PacketSignature::verify(publicKey, signedDataForPacket(packet), signatureInHeader(packet));
 }
 
 void NLPacket::writeTypeAndVersion() {
@@ -217,14 +224,15 @@ void NLPacket::writeSourceID(LocalID sourceID) const {
     _sourceID = sourceID;
 }
 
-void NLPacket::writeVerificationHash(HMACAuth& hmacAuth) const {
+void NLPacket::writeSignature(const PacketSignature& signer) const {
     Q_ASSERT(!PacketTypeEnum::getNonSourcedPackets().contains(_type) &&
              !PacketTypeEnum::getNonVerifiedPackets().contains(_type));
-    
+
     auto offset = Packet::totalHeaderSize(isPartOfMessage()) + sizeof(PacketType) + sizeof(PacketVersion)
                 + NUM_BYTES_LOCALID;
 
-    QByteArray verificationHash = hashForPacketAndHMAC(*this, hmacAuth);
-    
-    memcpy(_packet.get() + offset, verificationHash.data(), verificationHash.size());
+    QByteArray signature = signatureForPacket(*this, signer);
+    Q_ASSERT(signature.size() == NUM_BYTES_SIGNATURE);
+
+    memcpy(_packet.get() + offset, signature.data(), signature.size());
 }

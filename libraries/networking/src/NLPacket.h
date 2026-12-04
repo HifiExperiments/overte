@@ -17,7 +17,7 @@
 
 #include "udt/Packet.h"
 
-class HMACAuth;
+class PacketSignature;
 
 class NLPacket : public udt::Packet {
     Q_OBJECT
@@ -32,7 +32,7 @@ public:
     //    |  Packet Type  |    Version    | Local Node ID - sourced only  |
     //    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     //    |                                                               |
-    //    |                 MD5 Verification - 16 bytes                   |
+    //    |                 Ed25519 Signature - 64 bytes                  |
     //    |                 (ONLY FOR VERIFIED PACKETS)                   |
     //    |                                                               |
     //    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -45,7 +45,7 @@ public:
     // this is used by the Octree classes - must be known at compile time
     static const int MAX_PACKET_HEADER_SIZE =
         sizeof(udt::Packet::SequenceNumberAndBitField) + sizeof(udt::Packet::MessageNumberAndBitField) +
-        sizeof(PacketType) + sizeof(PacketVersion) + NUM_BYTES_LOCALID + NUM_BYTES_MD5_HASH;
+        sizeof(PacketType) + sizeof(PacketVersion) + NUM_BYTES_LOCALID + NUM_BYTES_SIGNATURE;
     
     static std::unique_ptr<NLPacket> create(PacketType type, qint64 size = -1,
                     bool isReliable = false, bool isPartOfMessage = false, PacketVersion version = 0);
@@ -69,8 +69,9 @@ public:
     static PacketVersion versionInHeader(const udt::Packet& packet);
     
     static LocalID sourceIDInHeader(const udt::Packet& packet);
-    static QByteArray verificationHashInHeader(const udt::Packet& packet);
-    static QByteArray hashForPacketAndHMAC(const udt::Packet& packet, HMACAuth& hash);
+    static QByteArray signatureInHeader(const udt::Packet& packet);
+    static QByteArray signatureForPacket(const udt::Packet& packet, const PacketSignature& signer);
+    static bool verifyPacketSignature(const udt::Packet& packet, const QByteArray& publicKey);
     
     PacketType getType() const { return _type; }
     void setType(PacketType type);
@@ -81,7 +82,7 @@ public:
     LocalID getSourceID() const { return _sourceID; }
     
     void writeSourceID(LocalID sourceID) const;
-    void writeVerificationHash(HMACAuth& hmacAuth) const;
+    void writeSignature(const PacketSignature& signer) const;
 
 protected:
     

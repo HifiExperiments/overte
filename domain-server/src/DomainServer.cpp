@@ -752,7 +752,6 @@ bool DomainServer::isPacketVerified(const udt::Packet& packet) {
         SharedNodePointer sourceNode = nodeList->nodeWithLocalID(localSourceID);
 
         if (sourceNode) {
-            // unverified DS packets (due to a lack of connection secret between DS + node)
             // must come either from the same public IP address or a local IP address (set by RFC 1918)
 
             DomainServerNodeData* nodeData = static_cast<DomainServerNodeData*>(sourceNode->getLinkedData());
@@ -1415,9 +1414,6 @@ void DomainServer::sendDomainListToNode(const SharedNodePointer& node, quint64 r
                     // don't send avatar nodes to other avatars, that will come from avatar mixer
                     domainListStream << *otherNode.data();
 
-                    // pack the secret that these two nodes will use to communicate with each other
-                    domainListStream << connectionSecretForNodes(node, otherNode);
-
                     // we've added the node we wanted so end the segment now
                     domainListPackets->endSegment();
                 }
@@ -1432,27 +1428,6 @@ void DomainServer::sendDomainListToNode(const SharedNodePointer& node, quint64 r
     limitedNodeList->sendPacketList(std::move(domainListPackets), *node);
 }
 
-QUuid DomainServer::connectionSecretForNodes(const SharedNodePointer& nodeA, const SharedNodePointer& nodeB) {
-    DomainServerNodeData* nodeAData = static_cast<DomainServerNodeData*>(nodeA->getLinkedData());
-    DomainServerNodeData* nodeBData = static_cast<DomainServerNodeData*>(nodeB->getLinkedData());
-
-    if (nodeAData && nodeBData) {
-        QUuid& secretUUID = nodeAData->getSessionSecretHash()[nodeB->getUUID()];
-
-        if (secretUUID.isNull()) {
-            // generate a new secret UUID these two nodes can use
-            secretUUID = QUuid::createUuid();
-
-            // set it on the other Node's sessionSecretHash
-            static_cast<DomainServerNodeData*>(nodeBData)->getSessionSecretHash().insert(nodeA->getUUID(), secretUUID);
-        }
-
-        return secretUUID;
-    }
-
-    return QUuid();
-}
-
 void DomainServer::broadcastNewNode(const SharedNodePointer& addedNode) {
 
     auto limitedNodeList = DependencyManager::get<LimitedNodeList>();
@@ -1465,8 +1440,6 @@ void DomainServer::broadcastNewNode(const SharedNodePointer& addedNode) {
 
     addNodeStream << *addedNode.data();
 
-    int connectionSecretIndex = addNodePacket->pos();
-
     limitedNodeList->eachMatchingNode(
         [this, addedNode](const SharedNodePointer& node)->bool {
             // is the added Node in this node's interest list?
@@ -1475,17 +1448,10 @@ void DomainServer::broadcastNewNode(const SharedNodePointer& addedNode) {
                 && node != addedNode
                 && isInInterestSet(node, addedNode);
         },
-        [this, &addNodePacket, connectionSecretIndex, addedNode, limitedNodeListWeak](const SharedNodePointer& node) {
+        [this, &addNodePacket, limitedNodeListWeak](const SharedNodePointer& node) {
             // send off this packet to the node
             auto limitedNodeList = limitedNodeListWeak.lock();
             if (limitedNodeList) {
-                addNodePacket->seek(connectionSecretIndex);
-
-                QByteArray rfcConnectionSecret = connectionSecretForNodes(node, addedNode).toRfc4122();
-
-                // replace the bytes at the end of the packet for the connection secret between these nodes
-                addNodePacket->write(rfcConnectionSecret);
-
                 limitedNodeList->sendUnreliablePacket(*addNodePacket, *node);
             }
         }
@@ -3297,14 +3263,6 @@ void DomainServer::nodeKilled(SharedNodePointer node) {
 
             if (matchedAssignment && matchedAssignment->isStatic()) {
                 refreshStaticAssignmentAndAddToQueue(matchedAssignment);
-            }
-        }
-
-        // cleanup the connection secrets that we set up for this node (on the other nodes)
-        foreach (const QUuid& otherNodeSessionUUID, nodeData->getSessionSecretHash().keys()) {
-            SharedNodePointer otherNode = DependencyManager::get<LimitedNodeList>()->nodeWithUUID(otherNodeSessionUUID);
-            if (otherNode) {
-                static_cast<DomainServerNodeData*>(otherNode->getLinkedData())->getSessionSecretHash().remove(node->getUUID());
             }
         }
 
